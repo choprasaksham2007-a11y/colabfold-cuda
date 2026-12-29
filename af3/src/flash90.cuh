@@ -9763,6 +9763,9 @@ inline void streamRows8_4x3(const Params& p, int sms, bool useRh, int mode) {
 #ifndef AF3_PREB_NEXT
 #define AF3_PREB_NEXT 1   // (claude) streamRows8_4x4K PV8: the last tile of a step loads the next step's first bias tile early (PreB form)
 #endif
+#ifndef AF3_FL8_SPLIT_MASK_OFFSET
+#define AF3_FL8_SPLIT_MASK_OFFSET 0
+#endif
 // (claude, ChatGPT #154) 8-bit 4 rows x 4 query tiles: streamRows8_4x3K with a fourth tile, NST=3 (56 KiB stages)
 template <bool V> struct HintTag { static constexpr bool value = V; };
 template <int LAST, bool ROW_HEADS, int EXPF = 16, bool SPLIT = false, bool PV8 = false, bool V8T = false, bool BT = false, int QSL = 1, bool PV8_E5 = false>
@@ -10049,7 +10052,11 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant
     const bool isRg4 = (buf[0] == 2u);
     const int qt0 = q0 >> 6;
     const int nq = (P8 && isPair) ? 2 : ((P8T ? isTri(isPair, q0) : (!P8 && isPair)) ? 3 : 4);
-    const uint32_t* base = buf + 16 + ((isRg4 ? ((row0 >> 2) * heads) : 0) + h) * 32 + qt0;
+    // The mask holds at most 512 groups x 16 heads x 32 words. Combine the
+    // word indices before the pointer add to shorten the live 64-bit address.
+    const int offset = ((isRg4 ? ((row0 >> 2) * heads) : 0) + h) * 32;
+    constexpr bool splitOffset = AF3_FL8_SPLIT_MASK_OFFSET && SPLIT && EXPF == 224 && LAST == 48;
+    const uint32_t* base = splitOffset ? buf + 16 + (offset + qt0) : buf + 16 + offset + qt0;
     uint32_t m = base[0];
     if (qt0 + 1 < qt1) m |= base[1];
     if (nq > 2 && qt0 + 2 < qt1) m |= base[2];
