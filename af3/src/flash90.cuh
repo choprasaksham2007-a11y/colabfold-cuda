@@ -9765,12 +9765,17 @@ inline void streamRows8_4x3(const Params& p, int sms, bool useRh, int mode) {
 #endif
 // (claude, ChatGPT #154) 8-bit 4 rows x 4 query tiles: streamRows8_4x3K with a fourth tile, NST=3 (56 KiB stages)
 template <bool V> struct HintTag { static constexpr bool value = V; };
+#ifndef AF3_FL8_P8T_MASK
+#define AF3_FL8_P8T_MASK 0
+#endif
 template <int LAST, bool ROW_HEADS, int EXPF = 16, bool SPLIT = false, bool PV8 = false, bool V8T = false, bool BT = false, int QSL = 1, bool PV8_E5 = false>
 __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant__ Params p) {
   constexpr int EXP_FMA = EXPF % 100; constexpr bool FZ = EXPF >= 100;   // (#756: see flFrozen16 / flFrozen8)
   constexpr bool SPARSE = (EXPF >= 200 && EXPF < 300);
   static_assert(!SPARSE || V8T, "SPARSE 8-bit requires V8T (convV non-V8T uses per-step u&1)");
   constexpr bool HOIST_U = SPARSE && (!PV8 || V8T);
+  constexpr bool P8T_MASK = AF3_FL8_P8T_MASK && LAST == 32 && ROW_HEADS && EXPF == 227 &&
+                            !SPLIT && PV8 && V8T && QSL == 2 && PV8_E5;
 #if LF_FL90
   constexpr int D = 32, NST = 3, QSLOTS = QSL;
   // (fable, ChatGPT #477, mirroring Gemini's 16-bit P8: EXP_FMA == 26 is the EXP_FMA 24 kernel for QT = 4q + 2 with no triples - a group of
@@ -10051,9 +10056,20 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant
     const int nq = (P8 && isPair) ? 2 : ((P8T ? isTri(isPair, q0) : (!P8 && isPair)) ? 3 : 4);
     const uint32_t* base = buf + 16 + ((isRg4 ? ((row0 >> 2) * heads) : 0) + h) * 32 + qt0;
     uint32_t m = base[0];
-    if (qt0 + 1 < qt1) m |= base[1];
-    if (nq > 2 && qt0 + 2 < qt1) m |= base[2];
-    if (nq > 3 && qt0 + 3 < qt1) m |= base[3];
+    if constexpr (P8T_MASK) {
+      // RDK's producer lead. The valid words form a prefix, so nest the guarded loads.
+      if (qt0 + 1 < qt1) {
+        m |= base[1];
+        if (nq > 2 && qt0 + 2 < qt1) {
+          m |= base[2];
+          if (nq > 3 && qt0 + 3 < qt1) m |= base[3];
+        }
+      }
+    } else {
+      if (qt0 + 1 < qt1) m |= base[1];
+      if (nq > 2 && qt0 + 2 < qt1) m |= base[2];
+      if (nq > 3 && qt0 + 3 < qt1) m |= base[3];
+    }
     if constexpr (P8) {
       if (isRg4 && isPair && row0 + 4 < p.rows) {
         const uint32_t* base2 = base + heads * 32;
@@ -10488,9 +10504,11 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant
             S[2 * nb + 1] = (S[2 * nb + 1] & ~lmM) | (0xfc00fc00u & lmM);
           }
         } else if (lmMask != 0u) {
+          // Shift by the lane within a group of four, then test constant bit positions.
+          const uint32_t bits = P8T_MASK ? lmMask >> tig : lmMask;
 #pragma unroll
           for (int nb = NB0; nb < NB1; ++nb) {
-            if ((lmMask >> (4 * nb + tig)) & 1u) {
+            if ((bits >> (4 * nb + (P8T_MASK ? 0 : tig))) & 1u) {
               S[2 * nb] = 0xfc00fc00u;
               S[2 * nb + 1] = 0xfc00fc00u;
             }
