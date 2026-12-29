@@ -9760,6 +9760,9 @@ inline void streamRows8_4x3(const Params& p, int sms, bool useRh, int mode) {
 #ifndef AF3_BS8
 #define AF3_BS8 1   // (claude: bias-stationary 4x4 quads in streamRows8_4x4K, PV8 V8T forms; 0 = C146 layout)
 #endif
+#ifndef AF3_FL8_BIAS_XOR
+#define AF3_FL8_BIAS_XOR 0   // use one shared bias address in the sparse 8-bit P8 path
+#endif
 #ifndef AF3_PREB_NEXT
 #define AF3_PREB_NEXT 1   // (claude) streamRows8_4x4K PV8: the last tile of a step loads the next step's first bias tile early (PreB form)
 #endif
@@ -10403,9 +10406,18 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant
   const uint32_t btRow = (uint32_t)(8 * (lane >> 4) + (lane & 7)), btCol = (uint32_t)(2 * warp + ((lane >> 3) & 1));
   const uint32_t btBase = smBase + btRow * 128u + ((btCol ^ (uint32_t)(lane & 7)) << 4);
   const uint32_t bBase0 = BT ? btBase : smBase + ((uint32_t)brow * 128u + (((uint32_t)(0 + bkb) ^ ((uint32_t)brow & 7u)) << 4));
-  const uint32_t bBase1 = BT ? btBase + 2048u : smBase + ((uint32_t)brow * 128u + (((uint32_t)(2 + bkb) ^ ((uint32_t)brow & 7u)) << 4));
-  const uint32_t bBase2 = BT ? btBase + 4096u : smBase + ((uint32_t)brow * 128u + (((uint32_t)(4 + bkb) ^ ((uint32_t)brow & 7u)) << 4));
-  const uint32_t bBase3 = BT ? btBase + 6144u : smBase + ((uint32_t)brow * 128u + (((uint32_t)(6 + bkb) ^ ((uint32_t)brow & 7u)) << 4));
+  uint32_t bBase1, bBase2, bBase3;
+  // A row starts on a 128-byte boundary and bkb is 0 or 1. The next three
+  // 16-column groups toggle bits 5 and 6 of its swizzled byte address.
+  if constexpr (AF3_FL8_BIAS_XOR && !BT && EXPF == 226 && (LAST == 32 || LAST == 64)) {
+    bBase1 = bBase0 ^ 32u;
+    bBase2 = bBase0 ^ 64u;
+    bBase3 = bBase0 ^ 96u;
+  } else {
+    bBase1 = BT ? btBase + 2048u : smBase + ((uint32_t)brow * 128u + (((uint32_t)(2 + bkb) ^ ((uint32_t)brow & 7u)) << 4));
+    bBase2 = BT ? btBase + 4096u : smBase + ((uint32_t)brow * 128u + (((uint32_t)(4 + bkb) ^ ((uint32_t)brow & 7u)) << 4));
+    bBase3 = BT ? btBase + 6144u : smBase + ((uint32_t)brow * 128u + (((uint32_t)(6 + bkb) ^ ((uint32_t)brow & 7u)) << 4));
+  }
   const uint32_t q0Addr = __shfl_sync(~0u, smBase + O_Q + (uint32_t)wg * 2048u, 0);
   const uint32_t k0Stage = __shfl_sync(~0u, smBase + (uint32_t)(KV0 + wg * 2048u), 0);
   const uint32_t v0Stage = __shfl_sync(~0u, smBase + (uint32_t)(KV0 + K_BLK + wg * ((V8T && p.kv8p) ? 512u : (uint32_t)V_ROW)), 0);
